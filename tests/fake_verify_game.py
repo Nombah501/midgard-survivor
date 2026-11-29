@@ -68,9 +68,16 @@ def rotating():
     return cfg.get("stage") == {"mode": "rotation"}
 
 
+def featured():
+    # The farmer runs every rotation on the bonus map unless featured_bonus is off.
+    return rotating() and cfg.get("featured_bonus", True)
+
+
 def advance_rotation():
     global rotation_index
-    if rotating():
+    if featured():
+        log("ROTATION_FEATURED stage=orc left=3600")
+    elif rotating():
         if rotation_index is None:
             rotation_index = Random(int(os.environ.get("FAKE_VERIFY_ROTATION_SEED", "0"))).randrange(2)
             selection = "fixed" if fault == "unlogged-random-start" else "random"
@@ -80,11 +87,11 @@ def advance_rotation():
 
 
 def rotation_location():
-    return [rotation_locations[0], rotation_locations[2]][rotation_index]
+    return rotation_locations[2] if featured() else [rotation_locations[0], rotation_locations[2]][rotation_index]
 
 
 def location():
-    return rotation_location()["id"] if rotating() and rotation_index is not None else cfg.get("stage")
+    return rotation_location()["id"] if featured() or (rotating() and rotation_index is not None) else cfg.get("stage")
 
 
 def publish_rotation_catalog():
@@ -252,9 +259,6 @@ def hell_evidence(row):
         log("ALTAR_SKIP id=hel reason=hel t=120.0 raid=idle ref=2")
     if fault != "no-altars":
         log("ALTAR_TAKE id=baldur from=27.0 nearby=0 t=200.0 raid=idle ref=5")
-    log("ALTAR_SKIP id=baldur reason=channel_interrupted t=440.0 raid=idle ref=3")
-    retake_raid = "idle" if fault == "interrupted-baldur-in-field" else "portal"
-    log(f"ALTAR_TAKE id=baldur from=8.0 nearby=0 t=480.0 raid={retake_raid} ref=3")
     log("ALTAR_SKIP id=thor reason=channel_interrupted t=520.0 raid=idle ref=4")
     if fault == "interrupted-altar-taken":
         log("ALTAR_TAKE id=thor from=8.0 nearby=0 t=521.0 raid=idle ref=4")
@@ -357,10 +361,14 @@ def settle(force, *, wait_at_keep=False):
            "forced": os.environ.get("FARMER_TEST_FREEZE_RUN_TIME") == "1" and fault != "unforced-stall",
            "falls_by_mechanic": {"Golpe aplastante": 1} if fault == "mvp-fall" else {}}
     row.update(stage=location(), danger=difficulty(), oath_points=oath_points())
+    if os.environ.get("FARMER_TEST_FINALE_AT"):
+        print("FINALE endless: Infinito goes on (records at 130 s, Morroc 1)", flush=True)
+        row.update(finale=cfg["finale"], finale_won=True, game_s=300)
     if hel_route_drill:
         hel_evidence(row)
     if hell_rotation:
-        assert cfg["objective"] == "crumbs" and cfg["class"] == "thief" and cfg["job_paths"] == {"thief": 0}
+        hero = ("acolyte", {"acolyte": 1}) if os.environ.get("FARMER_TEST_FOG") == "1" else ("thief", {"thief": 0})
+        assert cfg["objective"] == "crumbs" and (cfg["class"], cfg["job_paths"]) == hero
         assert cfg["danger"] == 30
         assert cfg["endless"] and cfg["endless_minutes"] == cfg["endless_mvps"] == 0
         assert cfg["altar_policy"] == "map-wide" and cfg["karma_route"] == "valhalla"
@@ -628,6 +636,11 @@ if mvp_drill:
             f"strikes={strikes} contacts={hits} hits=0 died=false")
         settle("")
     finish("max_runs")
+if os.environ.get("FARMER_TEST_FOG") == "1":
+    for t in (60.0, 140.0):
+        log(f"FOG_LIGHT next=false dist=0.0 t={t}")
+        log(f"FOG_OUT hp=0.90 t={t + 3}")
+        log(f"FOG_IN hp=0.85 t={t + 4}")
 settle("" if hell_rotation or hel_route_drill else "run_timeout")
 while (rotating() or verify_wishlist or verify_tower_parity) and runs < cfg["max_runs"]:
     started += 1

@@ -61,5 +61,19 @@ replacement = '''func next_job(path: = 0) -> Dictionary:
 if 'Save.has_meta("farmer_job_paths")' not in text:
     text = replace_once(text, anchor, replacement)
 
+# 0.2.14 keeps a priority tab per 2nd-job path; before the job change the
+# auto-picker (and the game's own auto job change) follow the target tab.
+# During a farmer session that is the farmer's path.
+target_anchor = '''static func pick_target(cid: String) -> int:
+\treturn clampi(int(pick_paths(cid).get("target", 0)), 0, maxi(0, GameData.job_paths(cid).size() - 1))'''
+target_replacement = '''static func pick_target(cid: String) -> int:
+\tvar _farmer_target: = int(pick_paths(cid).get("target", 0))
+\tvar _farmer_paths = Save.get_meta("farmer_job_paths", {})
+\tif _farmer_paths is Dictionary and _farmer_paths.has(cid):
+\t\t_farmer_target = int(_farmer_paths[cid])
+\treturn clampi(_farmer_target, 0, maxi(0, GameData.job_paths(cid).size() - 1))'''
+if "_farmer_target" not in text:
+    text = replace_once(text, target_anchor, target_replacement)
+
 open(out, "w", encoding="utf-8").write(text)
 print("Player job and fall patch injected")

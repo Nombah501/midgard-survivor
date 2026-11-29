@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- Game 0.2.13+: in Hell 14 and 15 the farmer stays inside Yggdrasil's light while the Niflheim fog is up (outside it the hero loses 5–20% of max HP a second and deals 30% less damage). It drops errands outside the light, walks back in, and moves to the next circle as soon as the game marks it. In a 3-minute Hell 15 test run with the Champion, the hero went through 10 fog phases without a single second in the fog.
+- Game 0.2.13+: with All locations in turn, every run starts on the 2-hour bonus map while it is unlocked (+25% zeny and drops, +0.2% legendaries). When the bonus map changes, the rotation picks up where it left off.
+- Game 0.2.13: altars default to Thor first (+30% skill damage and +30% zeny now) and Emperium above Odin (+20% XP now). Baldur no longer needs calm, so the farmer takes it like any altar instead of keeping a second try for the MVP portal window.
+- Game 0.2.14: when a class keeps a separate upgrade-priority tab per 2nd-job path, the levels before the job change follow the tab of the path the farmer is going to take.
+- New `finale` strategy setting for what happens after the 40:00 Morroc win: `endless` (default: the run goes on without Morroc, new in 0.2.13), `rematch` (Morroc II, III...) or `end`. Each run in the journal records which one it used. After the Morroc win the run counts as a victory however it ends: a fall, or reaching its time limit (which used to be a forced timeout and lost the victory keep slots).
+- Wandering Kafra: Ymir's Heart is now the first pick whenever she offers it (0.2.14: it starts at x20 and grows, with cooldowns x2, for the next MVP and the next Valkyrie fight); then Kafra Sweep, Golden Poring, Level 99 Power, Emperium Blessing.
+
 ## [0.4.9] - 2026-11-26
 
 - Fewer deaths at the start of a run: until hero level 20 the farmer fights lone enemies and backs off when hurt, instead of standing on a spot where the horde surrounded the still-weak hero. In 1.5-minute test runs on every location, falls in the first 30 s dropped from 47% of runs to 16%, and deaths in the first 90 s from 23% to 14%.

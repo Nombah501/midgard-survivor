@@ -6,7 +6,7 @@ draft, меняет профессию, добивает MVP, забирает �
 напрямую.
 
 Патчатся два скрипта: `scripts/autoload/save.gdc` (bootstrap-хук) и
-`scripts/core/player.gdc` (`next_job` уважает `Save` meta `farmer_job_paths`,
+`scripts/core/player.gdc` (`next_job` и `pick_target` уважают `Save` meta `farmer_job_paths`,
 иначе поведение байт-в-байт штатное). Добавляется `scripts/core/farmer.gdc`.
 Никаких изменений в `bot`, `altars`, `auto_pick`, `debug_menu` нет.
 
@@ -291,7 +291,9 @@ AFK-цикл: забег идёт до смерти/победы (на SinX D25 
    без UI. Приоритеты берутся из профиля (`pick_order`/`pick_limits`); `builds`
    служит запасным вариантом, если порядок не задан. Профиль не переписывается.
 5. Job change: микро-патч `Player.next_job` читает `Save` meta
-   `farmer_job_paths`, поэтому штатное меню выбирает заданную ветку.
+   `farmer_job_paths`, поэтому штатное меню выбирает заданную ветку. С 0.2.14
+   у каждой ветки своя вкладка приоритетов; `Player.pick_target` тоже читает
+   эту meta, так что до смены профессии автовыбор берёт вкладку ветки фермера.
 6. Победа: `raid.state=="won"` своей арены или `menus._mode=="victory"`.
    Игра не завершает забег сама (мета `GameData.karma_test`), поэтому фермер
    решает: `continue_endless()` или `_end_run(true)`.
@@ -496,7 +498,7 @@ Resume. Для этих настроек каталог не нужен. Star Sm
 src/farmer.gd        драйвер (один файл, один патч)
 src/save_hook.gd     bootstrap, добавляется в Save
 tools/inject_hook.py идемпотентная вставка хука
-tools/patch_player.py next_job: путь профессии из Save meta
+tools/patch_player.py next_job/pick_target: путь профессии из Save meta
 tools/check.sh       статические проверки
 tools/verify.sh      bounded сценарии и soak в sandbox
 tools/supervisor.py  AFK supervisor: heartbeat, рестарт, quarantine, уведомления

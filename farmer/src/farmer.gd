@@ -34,21 +34,26 @@ const FIELD_STALL_S := 0.65
 const FIELD_TURN_RADIUS := 0.19
 const FIELD_OPEN := 3
 const FIELD_NEIGHBORS := [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]
-const PORTAL_CLEARANCE := 1.4
-const ALTAR_NO_PROGRESS := 5.0 # Allows Baldur's four-second calm window.
+# A channel with no progress for this long (pushed out of the ring) is abandoned.
+const ALTAR_NO_PROGRESS := 5.0
 const PICKUP_RANGE := 22.0
 # Until this hero level the farmer fights near where it stands: far altars and
 # the golden runner drag a fragile hero through Hell hordes.
 const EARLY_LEVEL := 20
 const EARLY_ALTAR_RANGE := 12.0
 const EARLY_ALTAR_CROWD := 12
-# Wandering Kafra (0.2.11) helps, best first. Emperium is always offered, so a
-# help is always taken; MVP/Valkyrie HP cuts and Ymir are skipped because the
-# farmer's MVPs die within a second anyway.
-const KAFRA_PICKS := ["sweep", "golden", "star", "emperium"]
-# Morroc II, III... after the 40:00 finale (0.2.11): each win pays ores and Star
-# Crumbs, and a fall still ends the run as a victory, so keep fighting.
+# Wandering Kafra (0.2.11) helps, best first. Ymir's Heart (0.2.14: starts at
+# x20, grows, cooldowns x2, one MVP and one Valkyrie fight) comes first; the
+# game offers it only while none is pending and only where the MVP has an
+# arena. Emperium is always offered, so a help is always taken; MVP/Valkyrie
+# HP cuts are skipped because the farmer's MVPs die within a second anyway.
+const KAFRA_PICKS := ["ymir", "sweep", "golden", "star", "emperium"]
+# After the 40:00 finale win (cfg "finale"): "endless" (default, 0.2.13)
+# continues the run without more Morroc, "rematch" fights Morroc II, III...
+# (0.2.11; each win pays ores and Star Crumbs), "end" ends it at once. A fall
+# after the win still ends the run as a victory.
 const MORROC_REMATCHES := 99
+const FINALES := ["rematch", "endless", "end"]
 # Open a Corrupt Chest only at or above this share of max HP; it costs 25%.
 const CORRUPT_OPEN_HP := 0.5
 const CORRUPT_HOLD_MS := 500
@@ -80,6 +85,8 @@ const FIELD_CHARGE_SPEED := 17.0
 const FIELD_CHARGE_DURATION := 0.85
 const HAZARD_MARGIN := 0.3
 const FIELD_SLAM_RADIUS := 3.5
+# Keep this far inside the edge of Yggdrasil's light (radius 17).
+const FOG_MARGIN := 2.5
 
 # ---------------------------------------------------------------------------
 # Runtime state
@@ -120,6 +127,11 @@ var active_oath_points := 0
 var next_arm_hint := ""
 var _rotating := false
 var _last_rotated_stage := ""
+var _featured_run := false
+var _fog_center := Vector3.INF
+var _fog_safe := 0.0
+var _fog_mark := Vector3.INF
+var _fogged := false
 var _tower_kind := ""
 var _tower_intent: Dictionary = {}
 
@@ -139,7 +151,6 @@ var _altar_routes: Dictionary = {}
 var _altar_route_from := Vector2i(-1, -1)
 var _altar_route_at := Vector3.INF
 var _kafra_ref := 0
-var _altar_route_portal := Vector3.INF
 
 var _time_last := -1.0
 var _time_change_ms := 0
@@ -193,13 +204,11 @@ var _direct_grid: AStarGrid2D
 var _direct_path: Array[Vector2i] = []
 var _direct_step := 1
 var _raid_goal := false
-var _field_portal := Vector3.INF
 var _field_map_id := 0
 var _field_path := PackedVector3Array()
 var _field_step := 0
 var _field_tile := Vector2i(-1, -1)
 var _field_path_map_id := 0
-var _field_path_portal := Vector3.INF
 var _field_progress := 0.0
 var _hold_spot := Vector3.INF
 var _spawn_reach_cache := {}
@@ -482,10 +491,21 @@ func _prepare_run() -> void:
 		# 0.2.5 suppresses the finale on autopilot unless this meta is set.
 		if _want_endless() and not GameData.has_meta("finale_at"):
 			GameData.set_meta("finale_at", GameData.MORROC_FINALE.at)
-		# 0.2.11 ends the run after the first finale on autopilot unless this
-		# meta allows rematches, and hides the Wandering Kafra from autopilot.
+		# 0.2.11 ends the run after the first finale on autopilot unless a meta
+		# asks for rematches (morroc_again) or for the endless run to go on
+		# (go_endless, 0.2.13). Metas outlive a run: set exactly one.
+		GameData.remove_meta("morroc_again")
+		GameData.remove_meta("go_endless")
 		if _want_endless():
-			GameData.set_meta("morroc_again", MORROC_REMATCHES)
+			match str(cfg["finale"]):
+				"rematch":
+					GameData.set_meta("morroc_again", MORROC_REMATCHES)
+				"endless":
+					GameData.set_meta("go_endless", true)
+			if _test_env("FINALE_AT") != "":
+				# The finale needs the endless run, which starts after the first MVP.
+				GameData.set_meta("mvp_at", 60.0)
+				GameData.set_meta("finale_at", float(_test_env("FINALE_AT")))
 		GameData.set_meta("kafra_walk_test", true)
 		if _test_blocked_portal:
 			GameData.set_meta("mvp_at", 2.0)
@@ -523,7 +543,8 @@ func _prepare_run() -> void:
 	if choice.is_empty():
 		Engine.time_scale = maxf(1.0, float(cfg.get("speed", 4.0)))
 	runs_started += 1
-	if _rotating:
+	# A run on the 2-hour bonus map leaves the rotation where it was.
+	if _rotating and not _featured_run:
 		_last_rotated_stage = active_stage
 	phase = "run"
 	_mark_transition("run_start")
@@ -985,8 +1006,10 @@ func _begin_settle(now: int) -> void:
 				runs_started, int(_test_charge_enemy.brain._dash_hit.has(p)), p.falls, str(died)])
 			_test_charge_enemy = null
 		run_state["finale_won"] = finale_won
-		var victory := not bool(run_state["died"]) and not bool(run_state["forced"]) \
-			and (finale_won or bool(run_state["victory"]) or bool(run_state["boss_won"]))
+		# A fall after the finale win still ends the run as a victory (the game's
+		# end screen agrees), so the win counts and its keep slots stay free.
+		var victory := finale_won or (not bool(run_state["died"]) and not bool(run_state["forced"]) \
+			and (bool(run_state["victory"]) or bool(run_state["boss_won"])))
 		run_state["victory"] = victory
 		if bool(run_state["died"]) and p != null and is_instance_valid(p):
 			_log("PLAYER_DIED t=%.1f by=%s what=%s revives=%d falls=%d" % [
@@ -1036,6 +1059,12 @@ func _check_timeout(now: int) -> void:
 		return
 	var minutes := float(cfg.get("run_minutes", 0.0))
 	if minutes > 0.0 and float(world.time) >= minutes * 60.0:
+		# Past the finale win the run is already won: end it as one, so the
+		# end screen keeps its victory rewards (free keep slots).
+		if _tower_intent.is_empty() and Save.stat("morroc_finale") > float(run_state.get("morroc_finale_before", 0.0)):
+			_log("FINALE_TIME_UP finale=%s t=%.1f" % [str(cfg["finale"]), float(world.time)])
+			_end_run_safe(true)
+			return
 		run_state["forced"] = true
 		_results_forced("run_timeout", now)
 		return
@@ -1338,15 +1367,46 @@ func steer(hero) -> Vector2:
 	var raid: MvpRaid = world.raid
 	if world.tower != null:
 		return _steer_tower(hero, raid)
+	_track_fog(hero)
 	var move := _steer_movement(hero)
 	if raid.state == "fight" and is_instance_valid(raid.boss):
 		return _avoid_raid_hazards(hero, move, raid)
 	if raid.state in ["idle", "won", "portal"] and not raid.in_arena() and not world.morroc.active():
-		var safe := _avoid_field_hazards(hero, move)
+		# Inside the light, dodges and combat steps must not leave it.
+		var lit := _fog_center != Vector3.INF and _in_fog_light(hero.position)
+		var safe := _avoid_field_hazards(hero, move, _fog_center if lit else Vector3.INF,
+			Vector3(0.0, _fog_safe, 0.0))
 		if safe != move:
 			_field_progress = float(world.clock)
 			return safe
 	return move
+
+
+# Hell 14+ Niflheim fog (0.2.13): outside Yggdrasil's light the hero loses 5%
+# of max HP a second, rising to 20%, and deals 30% less damage. The game counts
+# the next circle as light as soon as it is marked, so head there at once.
+func _track_fog(hero: Player) -> void:
+	var fog = world.hell_late
+	var on: bool = fog != null and bool(fog.fog_on) and not fog._fog_quiet() and not fog._away()
+	if not on:
+		_fog_center = Vector3.INF
+		_fog_mark = Vector3.INF
+	else:
+		var center: Vector3 = fog.fog_next if fog.fog_next != Vector3.INF else fog.fog_center
+		_fog_center = Vector3(center.x, 0.0, center.z)
+		_fog_safe = maxf(1.0, float(fog.fog_radius) - FOG_MARGIN)
+		if _fog_mark != _fog_center:
+			_fog_mark = _fog_center
+			_log("FOG_LIGHT next=%s dist=%.1f t=%.1f" % [
+				str(fog.fog_next != Vector3.INF), _flat_distance(hero.position, _fog_center), float(world.time)])
+	if hero == world.player and bool(hero.fogged) != _fogged:
+		_fogged = bool(hero.fogged)
+		_log("%s hp=%.2f t=%.1f" % ["FOG_OUT" if _fogged else "FOG_IN",
+			float(hero.hp) / maxf(1.0, float(hero.max_hp)), float(world.time)])
+
+
+func _in_fog_light(at: Vector3) -> bool:
+	return _flat_distance(at, _fog_center) <= _fog_safe
 
 
 func _steer_tower(hero: Player, raid: MvpRaid) -> Vector2:
@@ -1555,7 +1615,7 @@ func _hazard_step_blocked(map: RoMap, at: Vector3, to: Vector3, raid: MvpRaid) -
 		for pillar: Dictionary in raid._pillars:
 			if _hazard_clearance(pillar.pos, start, end, 0.83) < 0.0 and _flat_distance(at, pillar.pos) > 0.83:
 				return true
-	return _field_line_blocked(map, at, to, Vector3.INF)
+	return _field_line_blocked(map, at, to)
 
 
 func _hazard_path_clearance(at: Vector3, step: Vector3, threats: PackedVector3Array,
@@ -1632,8 +1692,14 @@ func _steer_movement(hero) -> Vector2:
 		_hold_spot = Vector3.INF
 		_spawn_reach_cache.clear()
 	_raid_goal = false
-	_field_portal = Vector3.INF
 	var goal := _steer_goal(hero)
+	if _fog_center != Vector3.INF and not _raid_goal:
+		# No errand is worth the fog: drop goals outside the light and walk back in.
+		if goal != Vector3.INF and not _in_fog_light(goal):
+			goal = Vector3.INF
+		if goal == Vector3.INF and not _in_fog_light(at):
+			var back := _steer_field(hero, map, _fog_center)
+			return back if not back.is_zero_approx() else _field_input(hero, _fog_center)
 	if goal != Vector3.INF:
 		_hold_errand = true
 	if _raid_goal:
@@ -1662,6 +1728,10 @@ func _steer_movement(hero) -> Vector2:
 	# below half HP, then holds open ground.
 	if hero.level < EARLY_LEVEL:
 		return _combat_steer(hero)
+	if _fog_center != Vector3.INF and (_hold_spot == Vector3.INF or not _in_fog_light(_hold_spot)):
+		# Hold inside the light; the hold spot is picked again once the fog lifts.
+		_hold_spot = Vector3.INF
+		return Vector2.ZERO
 	return _steer_open_ground(hero, map)
 
 
@@ -1723,24 +1793,18 @@ func _steer_direct(at: Vector3, goal: Vector3, direct: Vector3) -> Vector2:
 	return Vector2(to.x, to.z) / distance * (minf(1.0, distance * 2.0) if detouring else 1.0)
 
 
-func _field_line_blocked(map: RoMap, at: Vector3, goal: Vector3, avoid: Vector3) -> bool:
-	if avoid != Vector3.INF:
-		var start := Vector3(at.x, 0.0, at.z)
-		var end := Vector3(goal.x, 0.0, goal.z)
-		var center := Vector3(avoid.x, 0.0, avoid.z)
-		if Geometry3D.get_closest_point_to_segment(center, start, end).distance_squared_to(center) < PORTAL_CLEARANCE * PORTAL_CLEARANCE:
-			return true
+func _field_line_blocked(map: RoMap, at: Vector3, goal: Vector3) -> bool:
 	return _direct_line_blocked(map, at, goal - at, map.tile_of(at), map.tile_of(goal))
 
 
-func _field_plan(map: RoMap, at: Vector3, goal: Vector3, avoid := Vector3.INF) -> PackedVector3Array:
+func _field_plan(map: RoMap, at: Vector3, goal: Vector3) -> PackedVector3Array:
 	var path := PackedVector3Array()
 	if not map.is_walkable(at) or not map.is_walkable(goal):
 		return path
-	if not _field_line_blocked(map, at, goal, avoid):
+	if not _field_line_blocked(map, at, goal):
 		path.append(goal)
 		return path
-	var cells := _direct_tile_path(map, map.tile_of(at), map.tile_of(goal), avoid)
+	var cells := _direct_tile_path(map, map.tile_of(at), map.tile_of(goal))
 	if cells.size() < 2:
 		return path
 	# Keep corners, not each tile. Center the first segment when the actual
@@ -1751,17 +1815,17 @@ func _field_plan(map: RoMap, at: Vector3, goal: Vector3, avoid := Vector3.INF) -
 		if i < cells.size() - 1 and cells[i] - cells[i - 1] == cells[i + 1] - cells[i]:
 			continue
 		var point := map.cell_center(cells[i].x, cells[i].y)
-		if i == cells.size() - 1 and not _field_line_blocked(map, last, goal, avoid):
+		if i == cells.size() - 1 and not _field_line_blocked(map, last, goal):
 			path.append(goal)
 			return path
-		if _field_line_blocked(map, last, point, avoid):
-			if not path.is_empty() or _field_line_blocked(map, at, first, avoid) \
-					or _field_line_blocked(map, first, point, avoid):
+		if _field_line_blocked(map, last, point):
+			if not path.is_empty() or _field_line_blocked(map, at, first) \
+					or _field_line_blocked(map, first, point):
 				return PackedVector3Array()
 			path.append(first)
 		path.append(point)
 		last = point
-	if _field_line_blocked(map, last, goal, avoid):
+	if _field_line_blocked(map, last, goal):
 		return PackedVector3Array()
 	path.append(goal)
 	return path
@@ -1772,17 +1836,16 @@ func _steer_field(hero: Player, map: RoMap, goal: Vector3) -> Vector2:
 	var tile := map.tile_of(goal)
 	var now := float(world.clock)
 	var map_id := map.get_instance_id()
-	var new_goal := _field_path.is_empty() or tile != _field_tile or map_id != _field_path_map_id \
-			or _field_portal != _field_path_portal
+	var new_goal := _field_path.is_empty() or tile != _field_tile or map_id != _field_path_map_id
 	var blocked := false
 	var stalled := false
 	if not new_goal:
 		_field_path[_field_path.size() - 1] = goal
 		if _field_step < _field_path.size() - 1 and _flat_distance(at, _field_path[_field_step]) < FIELD_TURN_RADIUS \
-				and not _field_line_blocked(map, at, _field_path[_field_step + 1], _field_portal):
+				and not _field_line_blocked(map, at, _field_path[_field_step + 1]):
 			_field_step += 1
 			_field_best_dist = INF
-		blocked = _field_line_blocked(map, at, _field_path[_field_step], _field_portal)
+		blocked = _field_line_blocked(map, at, _field_path[_field_step])
 		stalled = now - _field_progress >= FIELD_STALL_S
 	if new_goal or blocked or stalled:
 		if blocked or stalled:
@@ -1794,14 +1857,13 @@ func _steer_field(hero: Player, map: RoMap, goal: Vector3) -> Vector2:
 		_field_replanned = not new_goal
 		if retry:
 			_field_path.clear()
-		elif new_goal and at == _altar_route_at and _field_portal == _altar_route_portal and _altar_routes.has(goal):
+		elif new_goal and at == _altar_route_at and _altar_routes.has(goal):
 			_field_path = _altar_routes[goal]
 		else:
-			_field_path = _field_plan(map, at, goal, _field_portal)
+			_field_path = _field_plan(map, at, goal)
 		_field_step = 0
 		_field_tile = tile
 		_field_path_map_id = map_id
-		_field_path_portal = _field_portal
 		_field_best_dist = INF
 		if _field_path.is_empty():
 			_field_failed[tile] = now + 2.0
@@ -1855,7 +1917,7 @@ func _direct_line_blocked(map: RoMap, at: Vector3, to: Vector3, cell: Vector2i, 
 	return false
 
 
-func _direct_tile_path(map: RoMap, from: Vector2i, to: Vector2i, avoid := Vector3.INF) -> Array[Vector2i]:
+func _direct_tile_path(map: RoMap, from: Vector2i, to: Vector2i) -> Array[Vector2i]:
 	var bounds := Rect2i(1, 1, map.width - 2, map.height - 2)
 	if not bounds.has_point(from) or not bounds.has_point(to):
 		return []
@@ -1876,21 +1938,6 @@ func _direct_tile_path(map: RoMap, from: Vector2i, to: Vector2i, avoid := Vector
 					_direct_grid.set_point_solid(Vector2i(x, y))
 	if _direct_grid.is_point_solid(from) or _direct_grid.is_point_solid(to):
 		return []
-	if avoid != Vector3.INF:
-		# Leave room for a cardinal segment between two safe cell centers.
-		var center := map.tile_of(avoid)
-		var masked: Array[Vector2i] = []
-		for y in range(center.y - 2, center.y + 3):
-			for x in range(center.x - 2, center.x + 3):
-				var cell := Vector2i(x, y)
-				if cell != from and cell != to and bounds.has_point(cell) and not _direct_grid.is_point_solid(cell) \
-						and _flat_distance(map.cell_center(x, y), avoid) < PORTAL_CLEARANCE + 0.25:
-					_direct_grid.set_point_solid(cell)
-					masked.append(cell)
-		var path := _direct_grid.get_id_path(from, to)
-		for cell in masked:
-			_direct_grid.set_point_solid(cell, false)
-		return path
 	return _direct_grid.get_id_path(from, to)
 
 func _build_field_clearance(map: RoMap) -> void:
@@ -1946,7 +1993,7 @@ func _steer_open_ground(hero: Player, map: RoMap) -> Vector2:
 	if exit != 0 and _field_clearance[index] == 1:
 		var next: Vector2i = cell + FIELD_NEIGHBORS[exit - 1]
 		var goal := map.cell_center(next.x, next.y)
-		if not _field_line_blocked(map, at, goal, Vector3.INF):
+		if not _field_line_blocked(map, at, goal):
 			return _field_input(hero, goal)
 		_field_clearance.clear()
 		return Vector2.ZERO
@@ -2100,7 +2147,7 @@ func _combat_steer(hero: Player) -> Vector2:
 		return pos.distance_squared_to(a.position) < pos.distance_squared_to(b.position))
 	# Hordes can hold hundreds of enemies; the nearest few decide the target.
 	for e: Enemy in close.slice(0, COMBAT_CANDIDATES):
-		if _field_line_blocked(world.map, pos, e.position, Vector3.INF):
+		if _field_line_blocked(world.map, pos, e.position):
 			continue
 		var crowd: int = world.enemies_in_radius(e.position, 2.5).size()
 		# A pack counts as farther away, so a lone enemy nearby wins.
@@ -2159,13 +2206,6 @@ func _steer_goal(hero) -> Vector3:
 			if int(run_state.get("karma_route_until", 0)) > 0:
 				return _karma_portal_goal(hero, raid)
 			return hero.position
-		if map_wide and st == "portal":
-			var baldur := _altar_hold_goal(hero, true)
-			if baldur == Vector3.INF:
-				baldur = _map_altar_goal(hero, true)
-			if baldur != Vector3.INF:
-				_field_portal = raid.portal_pos
-				return baldur
 		if st == "fight" or st == "portal" or st == "intro" or st == "loading":
 			var g: Vector3 = raid.autopilot_goal(hero)
 			if g != Vector3.INF:
@@ -2276,7 +2316,7 @@ func _best_altar(hero) -> Vector3:
 		var rank := priority.find(aid)
 		if rank < 0:
 			rank = 1000
-		var travel := _altar_travel(hero, pos, pos, Vector3.INF)
+		var travel := _altar_travel(hero, pos, pos)
 		if travel == INF or not _altar_lasts(hero, a, travel, world.raid.state == "portal"):
 			continue
 		if rank < best_rank or (rank == best_rank and travel < best_dist):
@@ -2354,33 +2394,32 @@ func _observe_altars() -> void:
 		_altar_seen.erase(key)
 
 
-func _altar_hold_goal(hero, baldur_only := false) -> Vector3:
+func _altar_hold_goal(hero) -> Vector3:
 	if not _altar_channel.is_empty():
-		if world.altars.waiting.has(_altar_channel) and (not baldur_only or _altar_channel.id == "baldur"):
+		if world.altars.waiting.has(_altar_channel):
 			if float(_altar_channel.fill) > _altar_fill_peak:
 				_altar_fill_peak = float(_altar_channel.fill)
 				_altar_progress_clock = float(world.clock)
 			var pos: Vector3 = _altar_channel.pos
-			var target := _altar_target(hero, pos, world.raid.portal_pos if baldur_only else Vector3.INF)
-			var travel := _altar_travel(hero, pos, target, world.raid.portal_pos if baldur_only else Vector3.INF)
-			if travel != INF and _altar_lasts(hero, _altar_channel, travel, baldur_only):
+			var target := _altar_target(hero, pos)
+			var travel := _altar_travel(hero, pos, target)
+			if travel != INF and _altar_lasts(hero, _altar_channel, travel, false):
 				if float(world.clock) - _altar_progress_clock < ALTAR_NO_PROGRESS:
 					return target
 				_altar_skip(_altar_entry(hero, _altar_channel), "channel_interrupted")
 		_altar_channel = {}
-	if not baldur_only:
-		for a in world.altars.waiting:
-			if _flat_distance(hero.position, a.pos) < GameData.ALTAR_RADIUS \
-					and (_altar_rejection(str(a.id)) != "" \
-					or _altar_seen.get(a.node.get_instance_id(), {}).has("skip")):
-				# Proximity alone channels altars, even if they aren't a goal.
-				var away: Vector3 = hero.position - a.pos
-				away.y = 0.0
-				var dir := away.normalized() if away != Vector3.ZERO else Vector3.RIGHT
-				for angle in [0.0, 0.7, -0.7, 1.4, -1.4, PI]:
-					var goal: Vector3 = a.pos + dir.rotated(Vector3.UP, angle) * (GameData.ALTAR_RADIUS + 1.0)
-					if _field_goal_available(goal):
-						return goal
+	for a in world.altars.waiting:
+		if _flat_distance(hero.position, a.pos) < GameData.ALTAR_RADIUS \
+				and (_altar_rejection(str(a.id)) != "" \
+				or _altar_seen.get(a.node.get_instance_id(), {}).has("skip")):
+			# Proximity alone channels altars, even if they aren't a goal.
+			var away: Vector3 = hero.position - a.pos
+			away.y = 0.0
+			var dir := away.normalized() if away != Vector3.ZERO else Vector3.RIGHT
+			for angle in [0.0, 0.7, -0.7, 1.4, -1.4, PI]:
+				var goal: Vector3 = a.pos + dir.rotated(Vector3.UP, angle) * (GameData.ALTAR_RADIUS + 1.0)
+				if _field_goal_available(goal):
+					return goal
 	return Vector3.INF
 
 
@@ -2391,9 +2430,8 @@ func _altar_entry(hero, altar: Dictionary) -> Dictionary:
 	return _altar_seen[key]
 
 
-func _map_altar_goal(hero, baldur_only := false) -> Vector3:
+func _map_altar_goal(hero) -> Vector3:
 	var priority: Array = cfg["altar_priority"]
-	var avoid: Vector3 = world.raid.portal_pos if baldur_only else Vector3.INF
 	var best: Dictionary = {}
 	var best_goal := Vector3.INF
 	var best_rank := priority.size()
@@ -2401,25 +2439,23 @@ func _map_altar_goal(hero, baldur_only := false) -> Vector3:
 	# Altars.waiting is the entire map; "near" in the game only drives visuals.
 	for a in world.altars.waiting:
 		var aid := str(a.id)
-		if (baldur_only and aid != "baldur") or _altar_rejection(aid) != "":
+		if _altar_rejection(aid) != "":
 			continue
 		var entry := _altar_entry(hero, a)
-		# Baldur needs four seconds without a hit; a calm portal window gets one more try.
-		var retry: bool = baldur_only and entry.get("skip") == "channel_interrupted" and not entry.has("portal_retry")
-		if entry.has("skip") and not retry:
+		if entry.has("skip"):
 			continue
-		if not baldur_only and hero.level < EARLY_LEVEL and (
+		if hero.level < EARLY_LEVEL and (
 				_flat_distance(hero.position, a.pos) > EARLY_ALTAR_RANGE
 				or world.enemies_in_radius(a.pos, 5.0).size() > EARLY_ALTAR_CROWD):
 			_altar_skip(entry, "too_early")
 			continue
 		var pos: Vector3 = a.pos
-		var target := _altar_target(hero, pos, avoid)
-		var travel := _altar_travel(hero, pos, target, avoid)
+		var target := _altar_target(hero, pos)
+		var travel := _altar_travel(hero, pos, target)
 		if travel == INF:
 			_altar_skip(entry, "unreachable")
 			continue
-		if not _altar_lasts(hero, a, travel, baldur_only):
+		if not _altar_lasts(hero, a, travel, false):
 			continue
 		var rank := priority.find(aid)
 		if rank < best_rank or (rank == best_rank and travel < best_dist):
@@ -2431,35 +2467,14 @@ func _map_altar_goal(hero, baldur_only := false) -> Vector3:
 		_altar_channel = best
 		_altar_fill_peak = float(best.fill)
 		_altar_progress_clock = float(world.clock)
-		if baldur_only:
-			_altar_entry(hero, best)["portal_retry"] = true
 	return best_goal
 
 
-func _altar_target(hero: Player, pos: Vector3, portal: Vector3) -> Vector3:
-	if _flat_distance(hero.position, pos) < GameData.ALTAR_RADIUS:
-		return hero.position
-	if portal == Vector3.INF or _flat_distance(pos, portal) >= PORTAL_CLEARANCE + 0.25:
-		return pos
-	var map: RoMap = world.map
-	var tile := map.tile_of(pos)
-	var best := Vector3.INF
-	var distance := INF
-	for y in range(tile.y - 2, tile.y + 3):
-		for x in range(tile.x - 2, tile.x + 3):
-			if not map.cell_walkable(x, y):
-				continue
-			var spot := map.cell_center(x, y)
-			if _flat_distance(spot, pos) >= GameData.ALTAR_RADIUS or _flat_distance(spot, portal) < PORTAL_CLEARANCE + 0.25:
-				continue
-			var d := _flat_distance(spot, hero.position)
-			if d < distance and _field_goal_available(spot):
-				distance = d
-				best = spot
-	return best
+func _altar_target(hero: Player, pos: Vector3) -> Vector3:
+	return hero.position if _flat_distance(hero.position, pos) < GameData.ALTAR_RADIUS else pos
 
 
-func _altar_travel(hero: Player, altar: Vector3, goal: Vector3, avoid: Vector3) -> float:
+func _altar_travel(hero: Player, altar: Vector3, goal: Vector3) -> float:
 	var at := hero.position
 	if _flat_distance(at, altar) < GameData.ALTAR_RADIUS:
 		return 0.0
@@ -2467,14 +2482,13 @@ func _altar_travel(hero: Player, altar: Vector3, goal: Vector3, avoid: Vector3) 
 		return INF
 	var map: RoMap = world.map
 	var tile := map.tile_of(at)
-	if tile != _altar_route_from or avoid != _altar_route_portal:
+	if tile != _altar_route_from:
 		_altar_routes.clear()
 		_altar_route_from = tile
-		_altar_route_portal = avoid
-	if _following_field_goal(goal) and _field_path_portal == avoid and _field_path[-1] == goal:
+	if _following_field_goal(goal) and _field_path[-1] == goal:
 		return _altar_path_distance(at, altar, _field_path, _field_step)
 	if not _altar_routes.has(goal):
-		_altar_routes[goal] = _field_plan(map, at, goal, avoid)
+		_altar_routes[goal] = _field_plan(map, at, goal)
 		_altar_route_at = at
 	return _altar_path_distance(at, altar, _altar_routes[goal], 0)
 
@@ -3054,6 +3068,18 @@ func _validate_location_difficulty(difficulty: float, stage: String) -> bool:
 	return true
 
 
+# The bonus map (0.2.13, changes every 2 h) pays +25% zeny and drops and +0.2%
+# legendaries for the whole run that starts on it, so the rotation waits there.
+func _featured_rotation_stage() -> String:
+	if not bool(cfg.get("featured_bonus", true)):
+		return ""
+	var stage := str(GameData.featured_stage())
+	if not GameData.STAGES.has(stage) or not _stage_ok(stage):
+		return ""
+	_log("ROTATION_FEATURED stage=%s left=%d" % [stage, int(GameData.featured_left())])
+	return stage
+
+
 func _rotation_stage(difficulty: Variant, choose_start: bool = false) -> String:
 	var unlocked: Array[String] = []
 	var next_stage := ""
@@ -3083,7 +3109,15 @@ func _rotation_stage(difficulty: Variant, choose_start: bool = false) -> String:
 
 func _choose_target() -> Dictionary:
 	var raw = cfg.get("danger", "auto")
-	var stage := _rotation_stage(raw, true) if _rotating else str(cfg.get("stage", ""))
+	_featured_run = false
+	var stage := ""
+	if _rotating:
+		stage = _featured_rotation_stage()
+		_featured_run = stage != ""
+		if not _featured_run:
+			stage = _rotation_stage(raw, true)
+	else:
+		stage = str(cfg.get("stage", ""))
 	if _rotating and stage == "":
 		return {}
 	var danger := 0
@@ -4156,6 +4190,7 @@ func _build_result() -> Dictionary:
 		"oath_points": active_oath_points,
 		"victory": bool(run_state.get("victory", false)),
 		"finale_won": bool(run_state.get("finale_won", false)),
+		"finale": str(cfg["finale"]),
 		"died": bool(run_state.get("died", false)),
 		"falls_by_mechanic": run_state["falls_by_mechanic"],
 		"arena_timings": run_state["arena_timings"],
@@ -4293,7 +4328,7 @@ func _load_cfg() -> bool:
 		"featured_bonus": true,
 		"speed": 4.0, "game_speed": 3,
 		"run_minutes": 12.0, "arena_wall_max": 180.0, "stall_seconds": 45.0,
-		"endless": false, "endless_minutes": 4.0, "endless_mvps": 0,
+		"endless": false, "endless_minutes": 4.0, "endless_mvps": 0, "finale": "endless",
 		"max_runs": 0, "max_minutes": 0.0, "stop_after_wins": 0,
 		"display": false, "offline": true, "hard_exit": true,
 		"keep_reserve_slots": 2, "keep_max_pct": 0.05,
@@ -4304,7 +4339,8 @@ func _load_cfg() -> bool:
 		"auto_fuse": true, "fuse_keep": {},
 		"auto_potential": false, "potential_reserve": 20, "potential_max_rolls": 10,
 		"auto_storage_prune": false,
-		"altar_priority": ["freyja", "loki", "niflheim", "thor", "yggdrasil", "valkyrie", "baldur", "hel", "odin", "emperium"],
+		# 0.2.13: Thor +30% skill damage and +30% zeny; Niflheim lost its skill damage; Emperium adds +20% XP.
+		"altar_priority": ["thor", "freyja", "loki", "niflheim", "yggdrasil", "valkyrie", "baldur", "hel", "emperium", "odin"],
 		"altar_range": 12.0,
 		"altar_policy": "cautious", "karma_route": "natural",
 		"goals": {}, "goal_stop": false,
@@ -4333,6 +4369,8 @@ func _load_cfg() -> bool:
 		errors.append("altar_policy must be cautious or map-wide")
 	if cfg["karma_route"] not in ["natural", "valhalla", "hel", "rotate"]:
 		errors.append("karma_route must be natural, valhalla, hel or rotate")
+	if str(cfg.get("finale", "")) not in FINALES:
+		errors.append("finale must be rematch, endless or end")
 	if not (cfg["wishlist"] is Array):
 		errors.append("wishlist must be an array of item ids")
 	else:

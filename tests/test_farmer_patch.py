@@ -34,6 +34,8 @@ PLAYER_CODE = (
     "func next_job(path: = 0) -> Dictionary:\n"
     "\tvar paths: = GameData.job_paths(class_id)\n"
     "\tvar job: Dictionary = paths[clampi(path, 0, paths.size() - 1)].duplicate()\n"
+    "static func pick_target(cid: String) -> int:\n"
+    "\treturn clampi(int(pick_paths(cid).get(\"target\", 0)), 0, maxi(0, GameData.job_paths(cid).size() - 1))\n"
     "signal died\n"
     "func take_damage() -> void :\n"
     "\tif hp <= 0.0:\n"

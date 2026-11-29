@@ -114,12 +114,16 @@ SCENARIOS = {
                                   partial(judges.run_choice, expected=(("prontera", 1), ("prontera", 2)))),
     "location-rotation": Scenario(300, _OATH_RUNS | {
         "stage": _ROTATION, "danger": 30, "oaths": {"tough": 3, "elite": 1}, "max_runs": _ROTATION_RUNS,
+        "featured_bonus": False,
     }, partial(drive.supervised, crash_at="settled", FARMER_TEST_OATHS="1"),
        partial(judges.location_rotation, count=_ROTATION_RUNS)),
     "location-rotation-resume": Scenario(180, _SHORT | {
         "stage": _ROTATION, "danger": 30, "max_runs": 3, "danger_ceiling": 1, "objective": "progress",
+        "featured_bonus": False,
     }, partial(drive.supervised, crash_at="settled", resume=_resume_settings(_ROTATION), resume_after_runs=1),
        judges.location_rotation_resume),
+    "featured-rotation": Scenario(180, _SHORT | {"stage": _ROTATION, "danger": 30, "max_runs": 2},
+                                  drive.supervised, judges.featured_rotation),
     "native-progress-parity": Scenario(360, _HELL_RUN | {
         "stage": "prontera", "endless": False, "run_minutes": 12.0, "karma_route": "natural",
         "auto_achievements": False,
@@ -155,8 +159,17 @@ SCENARIOS = {
                      drive.direct, judges.stop),
     # Done + terminal metadata, endless victory with an MVP and kills, ENDLESS_DONE.
     "endless": Scenario(360, {"endless": True, "endless_minutes": 1.0, "endless_mvps": 2}, drive.direct, judges.endless),
-    "hell-rotation": Scenario(1800, _HELL_RUN | {"stage": _ROTATION},
+    "hell-rotation": Scenario(1800, _HELL_RUN | {"stage": _ROTATION, "featured_bonus": False},
                               drive.direct, judges.hell_rotation, mode="endless"),
+    # Hell 15 field fog with the operator's Champion: a few minutes cover several fog phases.
+    "hell-fog": Scenario(600, _HELL_RUN | {
+        "class": "acolyte", "job_paths": {"acolyte": 1}, "stage": "payon", "max_minutes": 3.0,
+    }, partial(drive.direct, FARMER_TEST_FOG="1"), judges.hell_fog, mode="endless"),
+    # An early finale at D1 (FARMER_TEST_FINALE_AT) is beatable; "endless" must go on without Morroc II.
+    "finale-endless": Scenario(420, {
+        "class": "acolyte", "job_paths": {"acolyte": 1}, "stage": "prontera", "danger": 1, "max_runs": 1,
+        "finale": "endless", "run_minutes": 5.0, "karma_route": "natural",
+    }, partial(drive.direct, FARMER_TEST_FINALE_AT="150"), judges.finale_endless, mode="endless"),
     **{
         f"hell-rotation-{stage}": Scenario(
             1800, _HELL_RUN | {"stage": stage}, drive.direct,

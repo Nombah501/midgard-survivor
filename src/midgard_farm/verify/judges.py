@@ -274,7 +274,8 @@ def hell_rotation(run: Run, driven: Driven, status: dict, *, stage: str | None =
         need(result.get("oath_points") == 37, "wrong oath points")
         need(not result.get("forced") and not result.get("force_reason"),
              f"run was forced: {result.get('force_reason') or 'unknown reason'}")
-        if result.get("died"):
+        # After the finale win the run goes on until a fall, which is still a victory.
+        if result.get("died") and not result.get("finale_won"):
             log = run.artifact("farmer.log").read_text(encoding="utf-8")
             cause = next((line for line in reversed(log.splitlines()) if "PLAYER_DIED " in line), "")
             detail = cause or f"t={result.get('game_s')} s; no death cause logged"
@@ -294,9 +295,7 @@ def hell_rotation(run: Run, driven: Driven, status: dict, *, stage: str | None =
     need(all(altar in priority for altar, _, _, _ in altars), "took an altar not allowed by Hell policy")
     skips = re.findall(r"ALTAR_SKIP id=(\w+) reason=(\w+) t=[\d.]+ raid=(\w+) ref=(\d+)$", log, re.MULTILINE)
     interrupted = {ref for _, reason, _, ref in skips if reason == "channel_interrupted"}
-    # An interrupted Baldur gets one more try in the calm portal window.
-    need(not any(ref in interrupted for altar, _, raid, ref in altars if not (altar == "baldur" and raid == "portal")),
-         "took an altar after its channel was interrupted")
+    need(not any(ref in interrupted for _, _, _, ref in altars), "took an altar after its channel was interrupted")
 
     mvps = list(re.finditer(r"^FARMER \S+ BOSS_WON .* mvps=(\d+) ", log, re.MULTILINE))
     routes = list(re.finditer(r"^FARMER \S+ KARMA_ROUTE side=light mvp=reginleif after_mvp=(\d+) ", log, re.MULTILINE))
@@ -415,6 +414,51 @@ def field_charge(run: Run, driven: Driven, status: dict) -> None:
                       log, re.MULTILINE)
     need([row[0] for row in rows] == ["1", "2", "3", "4"], "missing native charge trials")
     need(all(row[1:] == ("0", "0", "false") for row in rows), f"field charge hit the hero: {rows}")
+
+
+# The game samples the fog once a second; one sample may land while the hero steps back in.
+FOG_OUT_LIMIT = 2.0
+
+
+def finale_endless(run: Run, driven: Driven, status: dict) -> None:
+    _exit(driven)
+    _done(status)
+    rows = _journal(run.artifact("journal.jsonl"))
+    need(len(rows) == 1, "expected one run in the journal")
+    row = rows[0]
+    need(row.get("finale") == "endless", "the run did not use the endless finale")
+    need(row.get("finale_won"), "Morroc I was not beaten")
+    output = run.artifact("run.log").read_text(encoding="utf-8", errors="replace")
+    went_on = re.search(r"^FINALE endless: .*records at (\d+) s", output, re.MULTILINE)
+    if went_on is None:
+        raise VerificationFailure("the game did not continue the endless run after the finale")
+    need("FINALE again" not in output, "Morroc II started")
+    need(float(row.get("game_s") or 0) > float(went_on[1]) + 30, "the run did not go on after the finale")
+    need(row.get("victory") is True and not row.get("forced"), "a run past the finale win must end as a victory")
+
+
+def hell_fog(run: Run, driven: Driven, status: dict) -> None:
+    _exit(driven)
+    log = run.artifact("farmer.log").read_text(encoding="utf-8")
+    phases = len(re.findall(r"^FARMER \S+ FOG_LIGHT next=false ", log, re.MULTILINE))
+    need(phases >= 2, f"saw {phases} fog phase(s); the hero must live through two")
+    out_at = None
+    worst = 0.0
+    for kind, t in re.findall(r"^FARMER \S+ (FOG_OUT|FOG_IN) hp=[\d.]+ t=([\d.]+)$", log, re.MULTILINE):
+        if kind == "FOG_OUT":
+            out_at = float(t)
+        elif out_at is not None:
+            worst = max(worst, float(t) - out_at)
+            out_at = None
+    need(out_at is None, "the hero was still outside the light when the log ended")
+    need(worst <= FOG_OUT_LIMIT, f"the hero stayed {worst:.1f} s outside the light")
+
+
+def featured_rotation(run: Run, driven: Driven, status: dict) -> None:
+    log = run.artifact("farmer.log").read_text(encoding="utf-8")
+    picks = re.findall(r"^FARMER \S+ ROTATION_FEATURED stage=(\S+) left=\d+$", log, re.MULTILINE)
+    need(len(picks) == 2, "this scenario requires the bonus map to be unlocked; expected two bonus-map picks")
+    run_choice(run, driven, status, tuple((stage, 30) for stage in picks))
 
 
 def location_rotation_resume(run: Run, driven: Driven, status: dict) -> None:
