@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.10] - 2026-11-30
 
 - Game 0.2.13+: in Hell 14 and 15 the farmer stays inside Yggdrasil's light while the Niflheim fog is up (outside it the hero loses 5–20% of max HP a second and deals 30% less damage). It drops errands outside the light, walks back in, and moves to the next circle as soon as the game marks it. In a 3-minute Hell 15 test run with the Champion, the hero went through 10 fog phases without a single second in the fog.
 - Game 0.2.13+: with All locations in turn, every run starts on the 2-hour bonus map while it is unlocked (+25% zeny and drops, +0.2% legendaries). When the bonus map changes, the rotation picks up where it left off.
